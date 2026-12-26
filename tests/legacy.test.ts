@@ -589,6 +589,55 @@ describe('legacy production route regression', () => {
     expect(prompt).toContain('First, roll the cheese. Then, run after it.');
     expect(prompt).toContain('本题包含视频');
   });
+  it('uses the exercise videoScript and skips downloading a video that is larger than the old 200 MB budget', async () => {
+    const videoExercise: any = { id: 'video-script-fill', type: 3,
+      contentString: 'Watch the video again. Fill in the blanks.', video: 'video-res',
+      videoScript: '<p>First, the competitors <strong>mobilized</strong>. Later, e-vehicles became <strong>prevalent</strong>.</p>',
+      fillBlanks: [{ id: 'b-1', group: 1, answer: '' }, { id: 'b-2', group: 2, answer: '' }] };
+    document.body.innerHTML = '<app-course-task-stu><lib-fill-blank-exercise-cs-study>' +
+      '<span contenteditable="true" id="a-b-1"></span><span contenteditable="true" id="a-b-2"></span>' +
+      '</lib-fill-blank-exercise-cs-study><button>Submit</button></app-course-task-stu>';
+    const root = document.querySelector<HTMLElement>('app-course-task-stu')!;
+    const host = root.querySelector<HTMLElement>('lib-fill-blank-exercise-cs-study')!;
+    const data = legacyData({ exercise: videoExercise, submitNum: 0 });
+    const question = data.questionVOList[0];
+    expect(question.videoScript).toBe('First, the competitors mobilized. Later, e-vehicles became prevalent.');
+    const c: any = { courseId: 20, pageId: 'page-uuid', userId: 30, role: 4, status: 1, flag: 1,
+      exerciseStatus: 1, data: { isVisiable: 1 }, exercise: videoExercise, pageTitle: 'Video script',
+      doRecord: { type: 3, answer: {} }, loadDoRecord() {}, doRecordChange: { emit: vi.fn() } };
+    const leaf: any = { status: 1, exercise: videoExercise, doRecord: c.doRecord, doRecordChange: { emit: vi.fn() } };
+    for (const span of host.querySelectorAll<HTMLElement>('[contenteditable="true"]')) {
+      span.addEventListener('input', () => {
+        const id = span.id.slice(2);
+        if (!leaf.doRecord.answer[id]) leaf.doRecord.answer[id] = { id };
+        leaf.doRecord.answer[id].content = span.innerText;
+      });
+    }
+    const adapter = new LegacyAdapter(() => [{ root, component: c }, { root: host, component: leaf }]);
+    const unit = adapter.discover()[0];
+    const task = planTasks(data, { allowMissing: true })[0];
+    vi.mocked(answerWithAi).mockResolvedValue({ fill: [{ idx: 'b-1', answer: 'mobilized' }, { idx: 'b-2', answer: 'prevalent' }] });
+    const settings = { ...defaults, aiAnswers: true, aiApiKey: 'ai-key', asrApiKey: '' };
+    await expect(adapter.fill(unit, task, settings, signal())).resolves.toEqual(
+      [{ idx: 'b-1', answer: 'mobilized' }, { idx: 'b-2', answer: 'prevalent' }]);
+    expect(fetchMedia).not.toHaveBeenCalled();
+    expect(transcribeVideo).not.toHaveBeenCalled();
+    expect(transcribeAudio).not.toHaveBeenCalled();
+    const prompt = vi.mocked(answerWithAi).mock.calls[0][0] as string;
+    expect(prompt).toContain('First, the competitors mobilized.');
+    expect(prompt).toContain('videoScript');
+    expect(prompt).toContain('未下载视频');
+    expect(leaf.doRecord.answer['b-1'].content).toBe('mobilized');
+    expect(leaf.doRecord.answer['b-2'].content).toBe('prevalent');
+  });
+  it('lets composite children inherit the parent videoScript for shared videos', () => {
+    const composite: any = { id: 'parent-video', type: 15, contentString: 'Watch the video.',
+      video: 'shared-video', videoScript: '<p>Shared spoken text.</p>',
+      exerciseList: [{ id: 'child-1', type: 5, fillBlanks: [{ id: 'c-1', group: 1, answer: '' }] }] };
+    const data = legacyData({ exercise: composite, submitNum: 0 });
+    expect(data.questionVOList[0].videoScript).toBe('Shared spoken text.');
+    expect(data.questionVOList[0].children![0].videoScript).toBe('Shared spoken text.');
+  });
   it('generates an AI oral answer, uploads its TTS audio, and writes the VOD answer', async () => {
     document.body.innerHTML = '<app-course-task-stu><lib-oral-brief-exercise-cs-study></lib-oral-brief-exercise-cs-study><button>Submit</button></app-course-task-stu>';
     const root = document.querySelector<HTMLElement>('app-course-task-stu')!;

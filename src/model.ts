@@ -8,6 +8,8 @@ export interface Question {
   doRecord?: unknown;
   audio?: string[];
   video?: string[];
+  /** Official transcript that the legacy exercise supplies for its video. */
+  videoScript?: string;
   images?: string[];
   children?: Question[];
 }

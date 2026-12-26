@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         清华社英语在线练习助手
 // @namespace    local.tsinghua-online-auto
-// @version      0.4.5
+// @version      0.4.7
 // @description  日常练习连续答题、AI/ASR/TTS 可配置接口、oral-brief VOD 上传、原题音频 Chivox 评测、unsafeWindow 桥接
 // @match        https://www.tsinghuaelt.com/*
 // @match        https://tsinghuaelt.com/*
@@ -1282,6 +1282,8 @@
     if (videos.length) q.video = videos;
     const images = collectImageIds(e);
     if (images.length) q.images = images;
+    const videoScript = text(typeof e.videoScript === "string" ? e.videoScript : "");
+    if (videoScript) q.videoScript = videoScript;
     if ([14, 15, 16, 25].includes(type) && Array.isArray(e.exerciseList)) {
       const parentScript = text(typeof e.audioScript === "string" ? e.audioScript : "");
       q.children = e.exerciseList.map((child) => {
@@ -1292,6 +1294,7 @@
         }
         if (q.audio?.length) question.audio = [.../* @__PURE__ */ new Set([...question.audio || [], ...q.audio])];
         if (q.video?.length) question.video = [.../* @__PURE__ */ new Set([...question.video || [], ...q.video])];
+        if (videoScript && !question.videoScript) question.videoScript = videoScript;
         if (q.images?.length) question.images = [.../* @__PURE__ */ new Set([...question.images || [], ...q.images])];
         return question;
       });
@@ -2375,11 +2378,14 @@ ${aiImages.images.length ? `图片: 已附上 ${aiImages.images.length} 张题�
       }
       const q = task.question;
       const script = typeof ext.audioScript === "string" ? ext.audioScript : "";
+      const videoScript = typeof q.videoScript === "string" ? q.videoScript : "";
       const dialogue = Array.isArray(ext.dialogue) ? ext.dialogue.map((line) => {
         const entry = object(line);
         return `${String(entry.role || "")}: ${String(entry.text || "")}`;
       }) : [];
-      const transcript = script || (q.audio?.length ? await this.transcribeQuestionAudio(c, q.audio, settings, signal) : q.video?.length ? await this.transcribeQuestionVideo(c, q.video, settings, signal) : "");
+      let transcript = script || videoScript;
+      const usedVideoScript = !script && !!videoScript;
+      if (!transcript) transcript = q.audio?.length ? await this.transcribeQuestionAudio(c, q.audio, settings, signal) : q.video?.length ? await this.transcribeQuestionVideo(c, q.video, settings, signal) : "";
       const aiImages = await this.aiImages(q, root, c, settings, signal);
       const options = Array.isArray(q.extension) ? q.extension.map((option) => ({
         id: String(object(option).idx),
@@ -2440,7 +2446,7 @@ ${matching ? `匹配目标: ${JSON.stringify(matching.targets)}
 ${judge ? `判断题句子: ${JSON.stringify(judge.items)}
 判断选项: ${JSON.stringify(judge.options)}` : ""}
 听力/视频转写: ${transcript || "（无）"}
-${q.video?.length ? "本题包含视频：已下载视频、提取音轨并完成 ASR。请依据转写中的步骤、顺序和细节作答。" : ""}
+${q.video?.length ? usedVideoScript ? "本题包含视频：已使用题目自带的视频脚本（videoScript）作为转写，未下载视频。请依据该脚本的步骤、顺序和细节作答。" : "本题包含视频：已下载视频、提取音轨并完成 ASR。请依据转写中的步骤、顺序和细节作答。" : ""}
 ${imageOnlyBlanks && aiImages.images.length > 1 ? `图片: 已附上 ${aiImages.images.length} 张分区放大图（左侧/中部/右侧）。请在每个分区内跟随编号线，不要跨分区猜测；以图片和页面文本为准。` : aiImages.images.length ? `图片: 已随消息附上 ${aiImages.images.length} 张题目图片。请先识别图片中的文字、人物、场景和题目要求，再作答；图片与音频转写冲突时，以图片和页面文本为准。` : aiImages.expected ? "图片: 本题含图片，但图片读取失败；请只依据文本作答。" : ""}
 返回格式: ${schema}
 ${q.type === "fill_base" && object(q.extension).legacyType === 24 ? "拖拽填空（type 24）：answer 必须是“拖拽选项”的 id 字段；先根据空位左侧的形容词/句子和页面右侧释义选择匹配项；每个选项最多用一次，全部空位都要分配。" : ""}
@@ -3517,7 +3523,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
         </div>
       </section>`;
       this.shadow.append(frame);
-      this.el("version").textContent = false ? "dev" : "0.4.5";
+      this.el("version").textContent = false ? "dev" : "0.4.7";
       this.input("all").checked = this.settings.allLoaded;
       this.input("seconds").value = String(this.settings.recordingSeconds);
       this.el("rolePlayMode").value = this.settings.rolePlayAudioMode;
@@ -3727,7 +3733,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
       } catch {
       }
       return {
-        version: false ? "dev" : "0.4.5",
+        version: false ? "dev" : "0.4.7",
         generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
         route: routePath().replace(/(\/legacy\/course-study-student)\/.*/, "$1/[redacted]"),
         allowedRoute: allowedRoute() || legacyRoute(),

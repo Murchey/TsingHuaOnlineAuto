@@ -685,13 +685,19 @@ ${aiImages.images.length ? `图片: 已附上 ${aiImages.images.length} 张题�
     }
     const q = task.question;
     const script = typeof ext.audioScript === 'string' ? ext.audioScript : '';
+    const videoScript = typeof q.videoScript === 'string' ? q.videoScript : '';
     const dialogue = Array.isArray(ext.dialogue) ? ext.dialogue.map(line => {
       const entry = object(line);
       return `${String(entry.role || '')}: ${String(entry.text || '')}`;
     }) : [];
     // The legacy listening exercises expose their script; ASR is only a fallback.
-    const transcript = script || (q.audio?.length ? await this.transcribeQuestionAudio(c, q.audio, settings, signal) :
-      (q.video?.length ? await this.transcribeQuestionVideo(c, q.video, settings, signal) : ''));
+    // Video exercises may ship the complete transcript as videoScript. Use it before
+    // downloading the (possibly huge) media: a 224 MB video with this field needs no
+    // network transfer, decoding or ASR at all.
+    let transcript = script || videoScript;
+    const usedVideoScript = !script && !!videoScript;
+    if (!transcript) transcript = q.audio?.length ? await this.transcribeQuestionAudio(c, q.audio, settings, signal) :
+      (q.video?.length ? await this.transcribeQuestionVideo(c, q.video, settings, signal) : '');
     // Pictures are rendered by the exercise wrapper (or a shared composite block), so they
     // must be collected from the page DOM before the prompt is built. Failure to read an
     // image degrades to text-only instead of blocking an otherwise answerable question.
@@ -765,7 +771,9 @@ ${matching ? `匹配目标: ${JSON.stringify(matching.targets)}
 ${judge ? `判断题句子: ${JSON.stringify(judge.items)}
 判断选项: ${JSON.stringify(judge.options)}` : ''}
 听力/视频转写: ${transcript || '（无）'}
-${q.video?.length ? '本题包含视频：已下载视频、提取音轨并完成 ASR。请依据转写中的步骤、顺序和细节作答。' : ''}
+${q.video?.length ? (usedVideoScript ?
+  '本题包含视频：已使用题目自带的视频脚本（videoScript）作为转写，未下载视频。请依据该脚本的步骤、顺序和细节作答。' :
+  '本题包含视频：已下载视频、提取音轨并完成 ASR。请依据转写中的步骤、顺序和细节作答。') : ''}
 ${imageOnlyBlanks && aiImages.images.length > 1 ? `图片: 已附上 ${aiImages.images.length} 张分区放大图（左侧/中部/右侧）。请在每个分区内跟随编号线，不要跨分区猜测；以图片和页面文本为准。` :
   (aiImages.images.length ? `图片: 已随消息附上 ${aiImages.images.length} 张题目图片。请先识别图片中的文字、人物、场景和题目要求，再作答；图片与音频转写冲突时，以图片和页面文本为准。` :
   (aiImages.expected ? '图片: 本题含图片，但图片读取失败；请只依据文本作答。' : ''))}

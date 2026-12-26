@@ -200,3 +200,12 @@
 - 新增 `.github/workflows/release.yml`：push main 或手动触发，`npm ci` → `npm run check` → 读取版本/短 SHA → 创建或更新 Release，上传 `dist/tsinghua-online-auto.user.js` 和 `.meta.js`。
 - 自动验证：新增 type 24 无官方答案 + AI 文本/标签反查用例；`npm run check` 共 129 项通过。
 - **待真实验收：** 更新 0.4.5 后在 344f4 运行一次，确认 8 个拖拽匹配提交成功；若 type 24 页面仍有布局差异，导出该题数据继续适配。
+
+## 0.4.7 大型视频题优先使用题目自带 videoScript
+
+- 真实页面：Unit 3 Lifestyles > CHINADAILY: Wuxia Novels: A Gateway to Chinese Philosophy > While You Watch C（44/47，pageId 66e03396eea7937eb850ba86，exercise id 2384c8b5-59c9-4f53-f7c6-bdf00fe9de3e，type 3）；`videoName=B2U3 China Daily（修改）.mp4`，视频 224.6 MB；10 个 `fillBlanks` 的 `answer`/`standardAnswer` 均为空。
+- 根因：`legacyQuestion` 没有保留 `exercise.videoScript`（3830 字符 HTML，清洗后 3619 字符的完整官方字幕脚本），`aiTask` 总是下载视频并转写，在 `fetchMedia` 的 200 MB 上限触发 `MEDIA_TOO_LARGE`。
+- 修复：`Question` 新增可选 `videoScript`；`legacyQuestion` 用 `text()` 清洗后保留，组合题子题继承父题；`aiTask` 按 `audioScript → videoScript → 原视频下载/ASR` 顺序取转写，命中 `videoScript` 时完全不调用 `fetchMedia`、`transcribeVideo` 或 ASR，提示词明确告知已使用题目自带脚本且未下载视频。无脚本视频的回退与 200 MB/20 分钟保护不变。
+- 真实提交：在与用户同一登录会话的隔离复制 profile 中（headless Chrome + CDP，不占用前台）注入补丁构建，启用用户原有设置（AI 模型 mimo-v2.6-pro），以 `allLoaded=false / continuous=false / autoRechallenge=false` 运行控制器。进度没有出现“正在下载视频题目资源…”；AI 按 videoScript 填入 10 个空：mobilized、universal、prevalent、preserving、Confucius、intrigued、prominent、piqued、veil、hidden。提交后服务器 `answerCount=1`，页面显示“作答次数: 1次”，checkpoint 为 `verified`，重新读取的 `userAnswer` 与填写值一致。
+- 自动验证：新增 `videoScript` 清洗、组合题继承，以及“有 videoScript 时 `fetchMedia`/`transcribeVideo`/`transcribeAudio` 均不调用”的用例；`npm run check` 通过（typecheck、build、Vitest 共 131 项）。
+- 遗留：type 23 下拉选择（`lib-drop-down-exercise-cs-study`）尚未定位到真实页面，本次未修改。

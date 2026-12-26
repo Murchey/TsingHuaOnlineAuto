@@ -52,6 +52,10 @@ export function legacyQuestion(exercise: unknown): Question {
   if (videos.length) q.video = videos;
   const images = collectImageIds(e);
   if (images.length) q.images = images;
+  // Video exercises can come with their full transcript even when no audioScript is
+  // present. Keep the plain text so the AI can answer without downloading the video.
+  const videoScript = text(typeof e.videoScript === 'string' ? e.videoScript : '');
+  if (videoScript) q.videoScript = videoScript;
   if ([14, 15, 16, 25].includes(type) && Array.isArray(e.exerciseList)) {
     // Composite listening blocks keep the script on the parent; children need it too so
     // the AI can answer without a slow or failing ASR round-trip.
@@ -65,6 +69,7 @@ export function legacyQuestion(exercise: unknown): Question {
       // Composite pages render one shared audio/picture above all child exercises.
       if (q.audio?.length) question.audio = [...new Set([...(question.audio || []), ...q.audio])];
       if (q.video?.length) question.video = [...new Set([...(question.video || []), ...q.video])];
+      if (videoScript && !question.videoScript) question.videoScript = videoScript;
       if (q.images?.length) question.images = [...new Set([...(question.images || []), ...q.images])];
       return question;
     });

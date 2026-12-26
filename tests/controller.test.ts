@@ -189,6 +189,43 @@ describe('practice execution and recovery', () => {
     const c = new Controller(f.adapter, new Store(), lock); await c.start(f.unit, { ...settings, allLoaded: true });
     expect(c.progress.unitsTotal).toBe(1); expect(f.adapter.submit).toHaveBeenCalledOnce();
   });
+  it('reopens a completed exercise only through the explicit re-answer flow and verifies the new attempt', async () => {
+    const f = fakeAdapter(data(choice)), store = new Store(), c = new Controller(f.adapter, store, lock);
+    await c.start(f.unit, settings);
+    expect(f.adapter.submit).toHaveBeenCalledTimes(1);
+    expect(store.read(f.unit.key)?.phase).toBe('verified');
+    const reopen = vi.fn(); f.adapter.reopen = reopen;
+    f.adapter.next = vi.fn(async () => undefined);
+    await c.reanswerAll({ ...settings, allLoaded: false, continuous: true });
+    expect(reopen).toHaveBeenCalledTimes(1);
+    expect(f.adapter.submit).toHaveBeenCalledTimes(2);
+    expect(f.adapter.next).not.toHaveBeenCalled();
+    expect(c.progress.status).toBe('done');
+    expect(store.read(f.unit.key)?.phase).toBe('verified');
+    expect(f.server.answerCount).toBe(2);
+  });
+  it('reopens and re-answers every discovered unit on the current page with the forced page-only settings', async () => {
+    const f = fakeAdapter(data(choice));
+    const second = { ...f.unit, key: '/course_center/reader/student_course/12:99:31', catalogId: '99', contentId: '31', title: '第二块' };
+    vi.mocked(f.adapter.discover).mockReturnValue([f.unit, second]);
+    const reopen = vi.fn(); f.adapter.reopen = reopen;
+    f.adapter.next = vi.fn(async () => undefined);
+    const c = new Controller(f.adapter, new Store(), lock);
+    await c.reanswerAll({ ...settings, allLoaded: false, continuous: true });
+    expect(reopen).toHaveBeenCalledTimes(2);
+    expect(f.adapter.submit).toHaveBeenCalledTimes(2);
+    expect(f.adapter.next).not.toHaveBeenCalled();
+    expect(c.progress.status).toBe('done');
+    expect(c.progress.unitsTotal).toBe(2); expect(c.progress.unitsDone).toBe(2);
+  });
+  it('reports NO_UNIT instead of submitting when there is nothing to re-answer', async () => {
+    const f = fakeAdapter(data(choice));
+    vi.mocked(f.adapter.discover).mockReturnValue([]);
+    const c = new Controller(f.adapter, new Store(), lock);
+    await c.reanswerAll(settings);
+    expect(c.logs.at(-1)?.code).toBe('NO_UNIT');
+    expect(f.adapter.submit).not.toHaveBeenCalled();
+  });
 });
 
 describe('browser multi-tab lock', () => {

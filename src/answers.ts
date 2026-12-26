@@ -51,14 +51,16 @@ export function taskFor(q: Question, record?: AnswerRecord, allowMissing = false
     }
     return { question: q, kind: 'choice', value: q.type === 'choice_multiple' ? values : values[0] };
   }
-  if (q.type === 'legacy_10') {
+  if (q.type === 'legacy_10' || q.type === 'legacy_12') {
     const targets = object(q.extension).targets;
-    if (!Array.isArray(targets) || !targets.length) throw new Halt('DATA_SHAPE', `匹配题 ${q.id} 的目标缺失`);
+    if (!Array.isArray(targets) || !targets.length) throw new Halt('DATA_SHAPE', `匹配/下拉题 ${q.id} 的目标缺失`);
     const saved = Array.isArray(answer) ? answer.map(object) : [];
     return { question: q, kind: 'fill', value: targets.map(target => {
       const idx = String(object(target).id);
       const match = saved.find(entry => String(entry.idx) === idx);
-      return { idx, answer: match && typeof match.val === 'string' ? match.val : '' };
+      const value = match && typeof match.val === 'string' ? match.val :
+        (match && typeof match.answer === 'string' ? match.answer : '');
+      return { idx, answer: value };
     }) };
   }
   if (q.type === 'legacy_22') {
@@ -148,7 +150,7 @@ function audioId(value: unknown): string {
 export function canonical(q: Question, value: unknown): unknown {
   const v = q.type === 'choice_single' || q.type === 'judge_basic' ? value : parse(value);
   if (q.type === 'choice_multiple') return Array.isArray(v) ? [...v].sort() : v;
-  if (q.type === 'legacy_10') return Array.isArray(v) ? v.map(object).map(a => ({ idx: a.idx, answer: a.answer }))
+  if (q.type === 'legacy_10' || q.type === 'legacy_12') return Array.isArray(v) ? v.map(object).map(a => ({ idx: a.idx, answer: a.answer }))
     .sort((a, b) => String(a.idx).localeCompare(String(b.idx))) : v;
   if (q.type === 'legacy_22') return Array.isArray(v) ? v.map(object).map(a => ({ idx: a.idx, answer: a.answer }))
     .sort((a, b) => String(a.idx).localeCompare(String(b.idx))) : v;
@@ -215,7 +217,7 @@ export function hasCompleteResponse(q: Question, value: unknown): boolean {
     const expected = items.filter(item => String(object(item).roleId ?? '') === roleId);
     return expected.length > 0 && expected.every(item => answeredIds.has(String(object(item).idx)));
   }
-  if (q.type === 'legacy_10') {
+  if (q.type === 'legacy_10' || q.type === 'legacy_12') {
     const targets = object(q.extension).targets, items = object(q.extension).items;
     const targetIds = new Set((Array.isArray(targets) ? targets : []).map(target => String(object(target).id)));
     const itemIds = new Set((Array.isArray(items) ? items : []).map(item => String(object(item).id)));

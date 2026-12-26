@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         清华社英语在线练习助手
 // @namespace    local.tsinghua-online-auto
-// @version      0.4.7
+// @version      0.4.8
 // @description  日常练习连续答题、AI/ASR/TTS 可配置接口、oral-brief VOD 上传、原题音频 Chivox 评测、unsafeWindow 桥接
 // @match        https://www.tsinghuaelt.com/*
 // @match        https://tsinghuaelt.com/*
@@ -153,14 +153,15 @@
       }
       return { question: q, kind: "choice", value: q.type === "choice_multiple" ? values : values[0] };
     }
-    if (q.type === "legacy_10") {
+    if (q.type === "legacy_10" || q.type === "legacy_12") {
       const targets = object(q.extension).targets;
-      if (!Array.isArray(targets) || !targets.length) throw new Halt("DATA_SHAPE", `匹配题 ${q.id} 的目标缺失`);
+      if (!Array.isArray(targets) || !targets.length) throw new Halt("DATA_SHAPE", `匹配/下拉题 ${q.id} 的目标缺失`);
       const saved = Array.isArray(answer) ? answer.map(object) : [];
       return { question: q, kind: "fill", value: targets.map((target) => {
         const idx = String(object(target).id);
         const match = saved.find((entry) => String(entry.idx) === idx);
-        return { idx, answer: match && typeof match.val === "string" ? match.val : "" };
+        const value = match && typeof match.val === "string" ? match.val : match && typeof match.answer === "string" ? match.answer : "";
+        return { idx, answer: value };
       }) };
     }
     if (q.type === "legacy_22") {
@@ -246,7 +247,7 @@
   function canonical(q, value) {
     const v = q.type === "choice_single" || q.type === "judge_basic" ? value : parse(value);
     if (q.type === "choice_multiple") return Array.isArray(v) ? [...v].sort() : v;
-    if (q.type === "legacy_10") return Array.isArray(v) ? v.map(object).map((a) => ({ idx: a.idx, answer: a.answer })).sort((a, b) => String(a.idx).localeCompare(String(b.idx))) : v;
+    if (q.type === "legacy_10" || q.type === "legacy_12") return Array.isArray(v) ? v.map(object).map((a) => ({ idx: a.idx, answer: a.answer })).sort((a, b) => String(a.idx).localeCompare(String(b.idx))) : v;
     if (q.type === "legacy_22") return Array.isArray(v) ? v.map(object).map((a) => ({ idx: a.idx, answer: a.answer })).sort((a, b) => String(a.idx).localeCompare(String(b.idx))) : v;
     if (q.type === "legacy_11") return Array.isArray(v) ? v.map(object).map((group) => ({
       idx: group.idx,
@@ -301,7 +302,7 @@
       const expected = items.filter((item) => String(object(item).roleId ?? "") === roleId);
       return expected.length > 0 && expected.every((item) => answeredIds.has(String(object(item).idx)));
     }
-    if (q.type === "legacy_10") {
+    if (q.type === "legacy_10" || q.type === "legacy_12") {
       const targets = object(q.extension).targets, items = object(q.extension).items;
       const targetIds = new Set((Array.isArray(targets) ? targets : []).map((target) => String(object(target).id)));
       const itemIds = new Set((Array.isArray(items) ? items : []).map((item) => String(object(item).id)));
@@ -1399,6 +1400,33 @@
       q.type = "legacy_10";
       q.answer = targets.map((target) => ({ idx: target.id, val: target.answer }));
       q.extension = { legacyType: 10, targets, items };
+    } else if (type === 12) {
+      const targets = arrayField(e, "drag").map((value, index) => {
+        const target = object(value);
+        const answer = Array.isArray(target.answer) ? target.answer[0] : target.answer ?? target.choiceId;
+        return {
+          id: String(target.id ?? ""),
+          text: richText(target.content) || `图片 ${index + 1}`,
+          image: String(target.imgSrc ?? ""),
+          answer: String(answer ?? "")
+        };
+      });
+      const items = arrayField(e, "dragged").map((value) => {
+        const item = object(value);
+        return { id: String(item.id ?? ""), text: richText(item.styleContent) || richText(item.content) || String(item.content ?? "") };
+      });
+      if (!targets.length || targets.some((target) => !target.id) || !items.length || items.some((item) => !item.id || !item.text)) {
+        throw new Halt("DATA_SHAPE", "旧版下拉选择题缺少目标、图片或选项");
+      }
+      q.type = "legacy_12";
+      q.answer = targets.map((target) => ({ idx: target.id, val: target.answer }));
+      q.extension = {
+        legacyType: 12,
+        targets: targets.map(({ id: id2, text: text2 }) => ({ id: id2, text: text2 })),
+        items: items.map(({ id: id2, text: text2 }) => ({ id: id2, text: text2 }))
+      };
+      const images2 = targets.map((target) => target.image).filter(Boolean);
+      if (images2.length === targets.length) q.images = images2;
     } else if (type === 22) {
       const items = arrayField(e, "sentItems", "sentenceItems", "items").map((value) => {
         const item = object(value);
@@ -1635,7 +1663,7 @@
     return answers.length === blanks.length ? answers : null;
   }
   function legacyValue(q, record) {
-    if (q.type === "legacy_10") {
+    if (q.type === "legacy_10" || q.type === "legacy_12") {
       return Object.entries(object(object(record).answer)).map(([idx, value]) => ({
         idx,
         answer: String(object(value).choiceId ?? "")
@@ -1724,6 +1752,17 @@
     }
     conflict() {
       return new TsinghuaAdapter().conflict();
+    }
+    reopen(unit) {
+      this.assertContext(unit);
+      const c = this.instance(unit);
+      if (typeof c.retry !== "function") {
+        throw new Halt("REANSWER_UNSUPPORTED", "当前旧版练习不提供自动重答入口，请在网页手动点击 Retry");
+      }
+      runInLegacyZone(() => c.retry());
+      if (Number(c.exerciseStatus) !== 1) {
+        throw new Halt("REANSWER_FAILED", "网页未能回到可作答状态，请手动点击 Retry 或刷新页面");
+      }
     }
     async load(unit, signal) {
       check(signal);
@@ -1819,7 +1858,27 @@
         });
       } else if (task.kind === "fill") {
         const items = task.value;
-        if (task.question.type === "legacy_10") {
+        if (task.question.type === "legacy_12") {
+          const ext = object(task.question.extension);
+          const optionIds = new Set((Array.isArray(ext.items) ? ext.items : []).map((item) => String(object(item).id)));
+          const pairs = items.map((value) => {
+            const pair = object(value);
+            return { idx: String(pair.idx), answer: String(pair.answer ?? "") };
+          });
+          if (!optionIds.size || pairs.length !== optionIds.size || pairs.some((pair) => !optionIds.has(pair.answer)) || new Set(pairs.map((pair) => pair.answer)).size !== pairs.length) {
+            throw new Halt("AMBIGUOUS", "下拉答案与选项无法唯一匹配");
+          }
+          this.run(unit, () => {
+            const record = object(c.doRecord);
+            if (!record.answer || typeof record.answer !== "object" || Array.isArray(record.answer)) record.answer = {};
+            const answers = record.answer;
+            for (const pair of pairs) {
+              answers[pair.idx] = { ...object(answers[pair.idx]), id: pair.idx, choiceId: pair.answer, score: 0 };
+            }
+            if (typeof c.do === "function") c.do();
+            else if (typeof c.doRecordChange?.emit === "function") c.doRecordChange.emit(record);
+          });
+        } else if (task.question.type === "legacy_10") {
           if (typeof c.drag !== "function") throw new Halt("QUESTION_DOM", "匹配拖拽控件已变化");
           const pairs = items.map((value) => {
             const pair = object(value);
@@ -2404,7 +2463,7 @@ ${aiImages.images.length ? `图片: 已附上 ${aiImages.images.length} 张题�
         return Number.isFinite(group) ? { idx, number: group } : { idx };
       }) : [];
       const blankText = this.blankText(root, blanks.map((blank) => String(blank.idx)));
-      const imageOnlyBlanks = !!q.images?.length && task.kind === "fill" && blanks.length >= 3 && !blankText.replace(/\[\[BLANK:[^\]]+\]\]/g, "").replace(/\s+/g, "");
+      const imageOnlyBlanks = Number(ext.legacyType) !== 12 && !!q.images?.length && task.kind === "fill" && blanks.length >= 3 && !blankText.replace(/\[\[BLANK:[^\]]+\]\]/g, "").replace(/\s+/g, "");
       if (imageOnlyBlanks && aiImages.images.length === 1) {
         const crops = await cropImage(aiImages.images[0], [
           { left: 0, top: 0, width: 0.44, height: 1, scale: 3 },
@@ -2419,7 +2478,7 @@ ${aiImages.images.length ? `图片: 已附上 ${aiImages.images.length} 张题�
         items: (Array.isArray(ext.items) ? ext.items : []).map((item) => ({ id: String(object(item).id), text: String(object(item).text ?? "") })),
         options: (Array.isArray(ext.options) ? ext.options : []).map((option) => ({ id: String(object(option).id), text: String(object(option).text ?? "") }))
       } : null;
-      const matching = Number(ext.legacyType) === 10 ? {
+      const matching = [10, 12].includes(Number(ext.legacyType)) ? {
         targets: (Array.isArray(ext.targets) ? ext.targets : []).map((target) => ({ id: String(object(target).id), text: String(object(target).text ?? "") })),
         items: (Array.isArray(ext.items) ? ext.items : []).map((item) => ({ id: String(object(item).id), text: String(object(item).text ?? "") }))
       } : null;
@@ -2443,6 +2502,7 @@ ${catalog ? `分类目标: ${JSON.stringify(catalog.targets)}
 待分类项: ${JSON.stringify(catalog.items)}` : ""}
 ${matching ? `匹配目标: ${JSON.stringify(matching.targets)}
 匹配选项: ${JSON.stringify(matching.items)}` : ""}
+${Number(ext.legacyType) === 12 ? "下拉选择题（type 12）：图片按“匹配目标”数组的顺序附上，第 n 张图对应第 n 个目标的 id。每张图片恰好匹配一个选项，每个选项最多用一次；idx 必须是目标 id，answer 必须是选项 id。" : ""}
 ${judge ? `判断题句子: ${JSON.stringify(judge.items)}
 判断选项: ${JSON.stringify(judge.options)}` : ""}
 听力/视频转写: ${transcript || "（无）"}
@@ -2485,7 +2545,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
           const retry = aiImages.images.length ? await answerWithAi(retryPrompt, settings, signal, aiImages.images) : await answerWithAi(retryPrompt, settings, signal);
           return { ...task, value: this.validateAiValue(task, retry) };
         }
-        if (Number(ext.legacyType) === 10 && error instanceof Halt && error.code === "AI_ANSWER") {
+        if ([10, 12].includes(Number(ext.legacyType)) && error instanceof Halt && error.code === "AI_ANSWER") {
           const allowed = {
             targets: (Array.isArray(ext.targets) ? ext.targets : []).map((target) => {
               const entry = object(target);
@@ -2543,7 +2603,8 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
           cursor = cursor.parentElement;
         }
       }
-      return (urls.length ? urls : question.images || []).slice(0, 6);
+      const limit = Number(object(question.extension).legacyType) === 12 ? 16 : 6;
+      return (urls.length ? urls : question.images || []).slice(0, limit);
     }
     async resolveImageUrl(c, source, settings, signal) {
       if (/^(https?:\/\/|data:image\/|blob:)/i.test(source)) return source;
@@ -2564,6 +2625,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
     }
     async aiImages(question, root, c, settings, signal) {
       const sources = this.imageSources(question, root);
+      const maxImages = Number(object(question.extension).legacyType) === 12 ? 16 : 4;
       const images = [], seen = /* @__PURE__ */ new Set();
       for (const source of sources) {
         check(signal);
@@ -2583,7 +2645,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
         } catch (error) {
           if (signal.aborted) throw error;
         }
-        if (images.length >= 4) break;
+        if (images.length >= maxImages) break;
       }
       return { images, expected: sources.length };
     }
@@ -2709,7 +2771,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
         }
         return q.type === "choice_multiple" ? selected : selected[0];
       }
-      if (task.kind === "fill" && Number(object(q.extension).legacyType) === 10) {
+      if (task.kind === "fill" && [10, 12].includes(Number(object(q.extension).legacyType))) {
         const ext = object(q.extension);
         const items = (Array.isArray(ext.items) ? ext.items : []).map(object);
         const itemIds = new Set(items.map((item) => String(item.id)));
@@ -3193,6 +3255,11 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
     submit(unit, signal) {
       return this.active.submit(unit, signal);
     }
+    reopen(unit) {
+      const active = this.active;
+      if (typeof active.reopen === "function") return active.reopen(unit);
+      throw new Halt("REANSWER_UNSUPPORTED", "当前页面不支持自动重新作答，请在网页手动点击 Retry 后再试");
+    }
     next(unit, signal, settings, beforeRechallenge) {
       return this.active.next?.(unit, signal, settings, beforeRechallenge) || Promise.resolve(void 0);
     }
@@ -3280,7 +3347,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
       this.store.clear(unit.key);
       this.report("RESET", "本练习的本地提交记录已重置");
     }
-    async start(selected, settings) {
+    async start(selected, settings, options = {}) {
       if (this.active) return;
       this.active = true;
       this.abort = new AbortController();
@@ -3294,8 +3361,19 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
         await this.withLock(selected.key.split(":").slice(0, -2).join(":"), async () => {
           check(signal);
           this.adapter.assertContext(selected);
-          let units = settings.allLoaded ? this.adapter.discover().filter((u) => u.catalogId === selected.catalogId) : [selected];
-          if (!units.some((u) => u.key === selected.key)) throw new Halt("STALE_PAGE", "所选练习已离开页面");
+          let units = options.units ?? (settings.allLoaded ? this.adapter.discover().filter((u) => u.catalogId === selected.catalogId) : [selected]);
+          if (!units.length || !units.some((u) => u.key === selected.key)) throw new Halt("STALE_PAGE", "所选练习已离开页面");
+          if (options.reanswer) {
+            if (typeof this.adapter.reopen !== "function") {
+              throw new Halt("REANSWER_UNSUPPORTED", "当前页面不支持自动重新作答，请在网页手动点击 Retry");
+            }
+            for (const unit of units) {
+              check(signal);
+              this.adapter.reopen(unit);
+            }
+            for (const unit of units) this.store.clear(unit.key);
+            this.store.resetResume();
+          }
           this.update({ unitsTotal: units.length });
           const seen = new Set(units.map((entry) => entry.key));
           let index = 0;
@@ -3303,7 +3381,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
             const unit = units[index++];
             check(signal);
             this.adapter.assertContext(unit);
-            await this.runUnit(unit, settings, signal);
+            await this.runUnit(unit, settings, signal, options.reanswer === true);
             this.update({ unitsDone: this.progress.unitsDone + 1 });
             if (settings.continuous && this.adapter.next) {
               const next = await this.adapter.next(unit, signal, settings, () => {
@@ -3351,11 +3429,21 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
         this.emit();
       }
     }
-    async runUnit(unit, settings, signal) {
+    async reanswerAll(settings) {
+      if (this.active) return;
+      const units = this.adapter.discover();
+      if (!units.length) {
+        this.report("NO_UNIT", "当前页面没有可重新作答的练习", true);
+        return;
+      }
+      this.report("REANSWER_ALL", `正在重新作答当前页面的 ${units.length} 个练习块`);
+      await this.start(units[0], { ...settings, allLoaded: true, continuous: false }, { units, reanswer: true });
+    }
+    async runUnit(unit, settings, signal, reanswer = false) {
       this.update({ phase: "读取", message: `正在读取${unit.title}`, completed: 0 });
       let data = await this.adapter.load(unit, signal);
       const old = this.store.read(unit.key);
-      if (old) {
+      if (old && !reanswer) {
         if (isSaved(data, old.baseline, old.expected, old.fingerprint)) {
           this.store.save({ ...old, phase: "verified", updatedAt: Date.now() });
           this.update({ completed: Object.keys(old.expected).length, total: Object.keys(old.expected).length });
@@ -3375,7 +3463,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
         }
         this.store.clear(unit.key);
       }
-      if (completedOnServer(data)) {
+      if (!reanswer && completedOnServer(data)) {
         this.update({ completed: leaves(data.questionVOList).length, total: leaves(data.questionVOList).length });
         this.report("ALREADY_SAVED", "服务器已有完整作答记录，保持现有结果");
         this.store.resetResume();
@@ -3518,12 +3606,13 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
           <div class="actions row"><button class="primary" id="start">开始</button><button id="pause">暂停</button><button id="stop">停止</button></div>
           <div id="pending" class="pending"></div>
           <div class="toolbar row"><button id="refresh">重新检测</button><button id="export">导出诊断</button><button id="reset">重置本练习记录</button></div>
+          <div class="row"><button id="reanswer" title="清除当前页所有练习的本地记录，点击原站 Retry 后重新作答并提交">重新回答当前页面所有题目</button></div>
           <details><summary>运行日志</summary><div class="logs" id="logs"></div></details>
           <p class="hint">收起后可点右下角按钮，或按 Alt+Shift+T 恢复。</p>
         </div>
       </section>`;
       this.shadow.append(frame);
-      this.el("version").textContent = false ? "dev" : "0.4.7";
+      this.el("version").textContent = false ? "dev" : "0.4.8";
       this.input("all").checked = this.settings.allLoaded;
       this.input("seconds").value = String(this.settings.recordingSeconds);
       this.el("rolePlayMode").value = this.settings.rolePlayAudioMode;
@@ -3549,6 +3638,8 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
       this.el("refresh").addEventListener("click", () => this.refresh(true));
       this.el("export").addEventListener("click", () => this.download());
       this.el("start").addEventListener("click", () => {
+        const reanswer = this.reanswerRequested;
+        this.reanswerRequested = false;
         const unit = this.selected();
         if (!unit) {
           this.controller.report("NO_UNIT", "请打开教材或课程的日常练习页后重新检测", true);
@@ -3580,7 +3671,11 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
           };
           this.input("seconds").value = String(this.settings.recordingSeconds);
           this.store.saveSettings(this.settings);
-          void this.controller.start(unit, this.settings);
+          if (reanswer) {
+            void this.controller.reanswerAll(this.settings).catch((e) => this.error(e));
+          } else {
+            void this.controller.start(unit, this.settings);
+          }
         } catch (e) {
           this.error(e);
         }
@@ -3597,6 +3692,15 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
           this.error(e);
         }
       });
+      this.el("reanswer").addEventListener("click", () => {
+        const unit = this.selected();
+        if (!unit || this.controller.busy) return;
+        if (!window.confirm("将清除当前页面所有练习的本地记录，点击原站 Retry，再用当前设置重新作答并重新提交。上一轮作答可能已保存，请确认后再继续。是否继续？")) return;
+        this.input("all").checked = true;
+        this.input("continuous").checked = false;
+        this.reanswerRequested = true;
+        this.el("start").click();
+      });
       this.unsubscribe = this.controller.subscribe(() => this.render());
       this.render();
     }
@@ -3605,6 +3709,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
     units = [];
     settings;
     disposed = false;
+    reanswerRequested = false;
     timer;
     observer;
     unsubscribe;
@@ -3712,6 +3817,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
       progress.value = p.completed;
       for (const id2 of ["units", "seconds", "all", "continuous", "autoRechallenge", "aiAnswers", "aiApiKey", "aiApiBase", "aiModel", "asrApiKey", "asrApiBase", "asrModel", "ttsProvider", "ttsApiKey", "ttsApiBase", "ttsModel", "ttsVoice", "rolePlayMode", "refresh", "reset"]) this.el(id2).disabled = busy;
       this.el("start").disabled = busy || !this.units.length;
+      this.el("reanswer").disabled = busy || !this.units.length;
       this.el("start").textContent = p.status === "paused" || p.status === "stopped" ? "继续" : "开始";
       this.el("pause").disabled = !busy;
       this.el("stop").disabled = !busy;
@@ -3733,7 +3839,7 @@ ${task.kind === "fill" ? "若页面出现词库或选项框，填空答案必须
       } catch {
       }
       return {
-        version: false ? "dev" : "0.4.7",
+        version: false ? "dev" : "0.4.8",
         generatedAt: (/* @__PURE__ */ new Date()).toISOString(),
         route: routePath().replace(/(\/legacy\/course-study-student)\/.*/, "$1/[redacted]"),
         allowedRoute: allowedRoute() || legacyRoute(),

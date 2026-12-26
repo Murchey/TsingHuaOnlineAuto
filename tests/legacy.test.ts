@@ -85,6 +85,31 @@ const exercise10 = () => ({ id: 'q-10', type: 10, contentString: 'Match each ite
   dragged: ['Option one', 'Option two'].map((text, index) => ({ id: 'i-' + (index + 1), content: text,
     styleContent: { paragraphs: [{ contentItems: [{ text }] }] } })) });
 
+const phrases12 = ['pay the bills', 'buy the groceries', 'sweep the floor', 'mow the lawn',
+  'walk the dog', 'vacuum the room', 'iron the clothes', 'put away the clothes'];
+const exercise12 = () => ({ id: 'q-12', type: 12,
+  contentString: 'Label the pictures with the phrases from the box.',
+  drag: phrases12.map((_, index) => ({ id: 't-' + (index + 1), content: '', imgSrc: 'img-' + (index + 1), answer: '' })),
+  dragged: phrases12.map((content, index) => ({ id: 'i-' + (index + 1), content, imgSrc: '' })) });
+function type12Harness() {
+  const exercise = exercise12();
+  document.body.innerHTML = '<app-course-task-stu><lib-drop-down-exercise-cs-study>' +
+    phrases12.map((_, index) => '<img src="https://example.test/pic-' + (index + 1) + '.png" width="300" height="300">').join('') +
+    '</lib-drop-down-exercise-cs-study><button>Submit</button></app-course-task-stu>';
+  const root = document.querySelector<HTMLElement>('app-course-task-stu')!;
+  const host = root.firstElementChild as HTMLElement;
+  const changes = vi.fn();
+  const leaf: any = { status: 1, exercise, doRecord: { type: 12, answer: {} }, doRecordChange: { emit: changes },
+    do: vi.fn(() => changes(leaf.doRecord)) };
+  const c: any = { courseId: 20, pageId: 'page-uuid', userId: 30, role: 4, status: 1, flag: 1,
+    exerciseStatus: 1, data: { isVisiable: 1 }, exercise, pageTitle: 'Drop-down',
+    doRecord: leaf.doRecord, loadDoRecord() {} };
+  const adapter = new LegacyAdapter(() => [{ root, component: c }, { root: host, component: leaf }]);
+  const unit = adapter.discover()[0];
+  const task = planTasks(legacyData({ exercise, submitNum: 0 }), { allowMissing: true })[0];
+  return { adapter, unit, task, leaf, c };
+}
+
 beforeEach(() => { vi.resetAllMocks(); localStorage.clear(); history.replaceState({}, '', path); });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -1194,5 +1219,58 @@ describe('legacy production route regression', () => {
     expect(() => f.adapter.assertContext(f.unit)).toThrow('开放课程');
     f.c.status = 1; f.c.pageId = 'different-page';
     expect(() => f.adapter.assertContext(f.unit)).toThrow('已切换');
+  });
+  it('plans legacy type 12 drop-down picture labels and requires a complete one-to-one mapping', () => {
+    const data = legacyData({ exercise: exercise12(), submitNum: 0 });
+    const question = data.questionVOList[0];
+    expect(question.type).toBe('legacy_12');
+    expect(question.images).toEqual(phrases12.map((_, index) => 'img-' + (index + 1)));
+    const plan = planTasks(data, { allowMissing: true })[0];
+    expect(plan.kind).toBe('fill');
+    expect((plan.value as any[]).map(value => value.idx)).toEqual(phrases12.map((_, index) => 't-' + (index + 1)));
+    const complete = (plan.value as any[]).map((value, index) => ({ idx: value.idx, answer: 'i-' + (index + 1) }));
+    expect(hasCompleteResponse(question, complete)).toBe(true);
+    expect(hasCompleteResponse(question, complete.slice(0, -1))).toBe(false);
+    expect(hasCompleteResponse(question, complete.map((value, index) => index === 0 ?
+      { ...value, answer: complete[1].answer } : value))).toBe(false);
+  });
+  it('sends all 8 dropdown images, fills eight nz-select answers and triggers the Angular binding once', async () => {
+    const f = type12Harness();
+    vi.mocked(fetchImage).mockImplementation(async url => ({ mime: 'image/png', data: 'image:' + String(url).split('/').pop() }));
+    const answers = [2, 4, 5, 7, 1, 3, 6, 8].map((number, index) => ({ idx: 't-' + (index + 1), answer: 'i-' + number }));
+    vi.mocked(answerWithAi).mockResolvedValue({ fill: answers });
+    const value = await f.adapter.fill(f.unit, f.task, { ...defaults, aiAnswers: true, aiApiKey: 'ai-key' }, signal());
+    expect(answerWithAi).toHaveBeenCalledTimes(1);
+    const call = vi.mocked(answerWithAi).mock.calls[0];
+    expect(call[3]).toHaveLength(8);
+    expect(call[0]).toContain('下拉选择题（type 12）');
+    expect(call[0]).toContain('图片: 已随消息附上 8 张题目图片');
+    expect(call[0]).toContain('匹配目标');
+    expect(call[0]).not.toContain('看图填词/标注题');
+    expect(value).toEqual(answers);
+    expect(f.leaf.doRecord.answer['t-1'].choiceId).toBe('i-2');
+    expect(f.leaf.doRecord.answer['t-8'].choiceId).toBe('i-8');
+    expect(f.leaf.do).toHaveBeenCalledTimes(1);
+    expect(f.leaf.doRecordChange.emit).toHaveBeenCalledTimes(1);
+  });
+  it('accepts phrase labels for type 12 and retries a duplicate mapping once', async () => {
+    const f = type12Harness();
+    vi.mocked(fetchImage).mockImplementation(async url => ({ mime: 'image/png', data: 'image:' + String(url).split('/').pop() }));
+    const ids = [2, 4, 5, 7, 1, 3, 6, 8].map((number, index) => ({ idx: 't-' + (index + 1), answer: 'i-' + number }));
+    const phrases = ids.map(entry => ({ idx: entry.idx, answer: phrases12[Number(entry.answer.slice(2)) - 1] }));
+    vi.mocked(answerWithAi)
+      .mockResolvedValueOnce({ fill: ids.map(entry => ({ idx: entry.idx, answer: 'i-1' })) })
+      .mockResolvedValueOnce({ fill: phrases });
+    const value = await f.adapter.fill(f.unit, f.task, { ...defaults, aiAnswers: true, aiApiKey: 'ai-key' }, signal());
+    expect(answerWithAi).toHaveBeenCalledTimes(2);
+    expect(value).toEqual(ids);
+  });
+  it('uses the native Retry to reopen a completed legacy exercise for the re-answer flow', () => {
+    const f = fixture();
+    f.c.exerciseStatus = 2;
+    f.c.retry = vi.fn(() => { f.c.exerciseStatus = 1; f.c.doRecord = { type: 24, answer: {} }; });
+    f.adapter.reopen(f.unit);
+    expect(f.c.retry).toHaveBeenCalledTimes(1);
+    expect(f.c.exerciseStatus).toBe(1);
   });
 });

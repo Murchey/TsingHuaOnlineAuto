@@ -73,4 +73,22 @@ describe('independent panel lifecycle', () => {
       expect(global[key]).toBe(first); expect(document.querySelectorAll('tsinghua-exercise-helper')).toHaveLength(1);
     } finally { first.dispose(); delete global[key]; }
   });
+  it('shows the re-answer-all button and routes it through reanswerAll with page-only settings after confirmation', async () => {
+    mountPage(data(choice));
+    const { controller, shadow } = make();
+    const button = shadow.getElementById('reanswer') as HTMLButtonElement;
+    expect(button.textContent).toContain('重新回答当前页面所有题目');
+    expect(button.disabled).toBe(false);
+    const reanswer = vi.spyOn(controller, 'reanswerAll').mockResolvedValue(undefined);
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    button.click();
+    expect(reanswer).not.toHaveBeenCalled();
+    confirm.mockReturnValue(true);
+    button.click();
+    await vi.waitFor(() => expect(reanswer).toHaveBeenCalledTimes(1));
+    expect(reanswer.mock.calls[0][0].allLoaded).toBe(true);
+    expect(reanswer.mock.calls[0][0].continuous).toBe(false);
+    expect((shadow.getElementById('all') as HTMLInputElement).checked).toBe(true);
+    expect((shadow.getElementById('continuous') as HTMLInputElement).checked).toBe(false);
+  });
 });

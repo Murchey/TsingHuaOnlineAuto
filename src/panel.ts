@@ -22,6 +22,7 @@ export class Panel {
   private units: Unit[] = [];
   private settings: Settings;
   private disposed = false;
+  private reanswerRequested = false;
   private timer?: ReturnType<typeof setInterval>;
   private observer?: MutationObserver;
   private unsubscribe: () => void;
@@ -77,6 +78,7 @@ export class Panel {
           <div class="actions row"><button class="primary" id="start">开始</button><button id="pause">暂停</button><button id="stop">停止</button></div>
           <div id="pending" class="pending"></div>
           <div class="toolbar row"><button id="refresh">重新检测</button><button id="export">导出诊断</button><button id="reset">重置本练习记录</button></div>
+          <div class="row"><button id="reanswer" title="清除当前页所有练习的本地记录，点击原站 Retry 后重新作答并提交">重新回答当前页面所有题目</button></div>
           <details><summary>运行日志</summary><div class="logs" id="logs"></div></details>
           <p class="hint">收起后可点右下角按钮，或按 Alt+Shift+T 恢复。</p>
         </div>
@@ -107,6 +109,7 @@ export class Panel {
     this.el('refresh').addEventListener('click', () => this.refresh(true));
     this.el('export').addEventListener('click', () => this.download());
     this.el('start').addEventListener('click', () => {
+      const reanswer = this.reanswerRequested; this.reanswerRequested = false;
       const unit = this.selected();
       if (!unit) { this.controller.report('NO_UNIT', '请打开教材或课程的日常练习页后重新检测', true); return; }
       try {
@@ -133,7 +136,11 @@ export class Panel {
           ttsVoice: this.input('ttsVoice').value.trim() || defaults.ttsVoice };
         this.input('seconds').value = String(this.settings.recordingSeconds);
         this.store.saveSettings(this.settings);
-        void this.controller.start(unit, this.settings);
+        if (reanswer) {
+          void this.controller.reanswerAll(this.settings).catch(e => this.error(e));
+        } else {
+          void this.controller.start(unit, this.settings);
+        }
       } catch (e) { this.error(e); }
     });
     this.el('pause').addEventListener('click', () => this.controller.pause());
@@ -143,6 +150,15 @@ export class Panel {
       if (!unit || this.controller.busy) return;
       if (!window.confirm('请先在网页核查作答是否已保存。重置本地记录后可能再次提交本练习，是否继续？')) return;
       try { this.controller.reset(unit); } catch (e) { this.error(e); }
+    });
+    this.el('reanswer').addEventListener('click', () => {
+      const unit = this.selected();
+      if (!unit || this.controller.busy) return;
+      if (!window.confirm('将清除当前页面所有练习的本地记录，点击原站 Retry，再用当前设置重新作答并重新提交。上一轮作答可能已保存，请确认后再继续。是否继续？')) return;
+      this.input('all').checked = true;
+      this.input('continuous').checked = false;
+      this.reanswerRequested = true;
+      this.el('start').click();
     });
     this.unsubscribe = this.controller.subscribe(() => this.render());
     this.render();
@@ -226,6 +242,7 @@ export class Panel {
     progress.max = Math.max(p.total, 1); progress.value = p.completed;
     for (const id of ['units', 'seconds', 'all', 'continuous', 'autoRechallenge', 'aiAnswers', 'aiApiKey', 'aiApiBase', 'aiModel', 'asrApiKey', 'asrApiBase', 'asrModel', 'ttsProvider', 'ttsApiKey', 'ttsApiBase', 'ttsModel', 'ttsVoice', 'rolePlayMode', 'refresh', 'reset']) (this.el(id) as HTMLInputElement | HTMLSelectElement).disabled = busy;
     (this.el('start') as HTMLButtonElement).disabled = busy || !this.units.length;
+    (this.el('reanswer') as HTMLButtonElement).disabled = busy || !this.units.length;
     this.el('start').textContent = p.status === 'paused' || p.status === 'stopped' ? '继续' : '开始';
     (this.el('pause') as HTMLButtonElement).disabled = !busy;
     (this.el('stop') as HTMLButtonElement).disabled = !busy;

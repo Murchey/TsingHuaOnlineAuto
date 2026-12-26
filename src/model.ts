@@ -88,6 +88,8 @@ export interface Adapter {
   fill(unit: Unit, task: Task, settings: Settings, signal: AbortSignal): Promise<unknown>;
   record(unit: Unit, task: Task, settings: Settings, signal: AbortSignal): Promise<unknown>;
   submit(unit: Unit, signal: AbortSignal): Promise<void>;
+  /** Reopen a completed page for another attempt after an explicit user request. */
+  reopen?(unit: Unit): void;
   next?(unit: Unit, signal: AbortSignal, settings?: Settings, beforeRechallenge?: () => void): Promise<Unit | undefined>;
   conflict(): string | null;
 }

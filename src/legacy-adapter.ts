@@ -44,6 +44,17 @@ export class LegacyAdapter implements Adapter {
     if (conflict) throw new Halt('SCRIPT_CONFLICT', conflict);
   }
   conflict(): string | null { return new TsinghuaAdapter().conflict(); }
+  reopen(unit: Unit): void {
+    this.assertContext(unit);
+    const c = this.instance(unit);
+    if (typeof c.retry !== 'function') {
+      throw new Halt('REANSWER_UNSUPPORTED', '当前旧版练习不提供自动重答入口，请在网页手动点击 Retry');
+    }
+    runInLegacyZone(() => c.retry());
+    if (Number(c.exerciseStatus) !== 1) {
+      throw new Halt('REANSWER_FAILED', '网页未能回到可作答状态，请手动点击 Retry 或刷新页面');
+    }
+  }
   async load(unit: Unit, signal: AbortSignal): Promise<ExerciseData> {
     check(signal); this.assertContext(unit);
     let last: Halt | undefined;
@@ -140,7 +151,30 @@ export class LegacyAdapter implements Adapter {
       });
     } else if (task.kind === 'fill') {
       const items = task.value as { idx: string; answer?: string; answers?: string[] }[];
-      if (task.question.type === 'legacy_10') {
+      if (task.question.type === 'legacy_12') {
+        const ext = object(task.question.extension);
+        const optionIds = new Set((Array.isArray(ext.items) ? ext.items : []).map(item => String(object(item).id)));
+        const pairs = items.map(value => {
+          const pair = object(value);
+          return { idx: String(pair.idx), answer: String(pair.answer ?? '') };
+        });
+        if (!optionIds.size || pairs.length !== optionIds.size || pairs.some(pair => !optionIds.has(pair.answer)) ||
+            new Set(pairs.map(pair => pair.answer)).size !== pairs.length) {
+          throw new Halt('AMBIGUOUS', '下拉答案与选项无法唯一匹配');
+        }
+        this.run(unit, () => {
+          const record = object(c.doRecord);
+          if (!record.answer || typeof record.answer !== 'object' || Array.isArray(record.answer)) record.answer = {};
+          const answers = record.answer as Record<string, unknown>;
+          for (const pair of pairs) {
+            answers[pair.idx] = { ...object(answers[pair.idx]), id: pair.idx, choiceId: pair.answer, score: 0 };
+          }
+          // nz-select is an Angular ControlValueAccessor bound to choiceId, so updating the
+          // record and running c.do() inside the legacy zone updates both model and label.
+          if (typeof c.do === 'function') c.do();
+          else if (typeof c.doRecordChange?.emit === 'function') c.doRecordChange.emit(record);
+        });
+      } else if (task.question.type === 'legacy_10') {
         if (typeof c.drag !== 'function') throw new Halt('QUESTION_DOM', '匹配拖拽控件已变化');
         const pairs = items.map(value => {
           const pair = object(value);
@@ -721,7 +755,7 @@ ${aiImages.images.length ? `图片: 已附上 ${aiImages.images.length} 张题�
     // Image-labelling grids have no sentence text around the blanks: the numbers in the
     // picture are the only mapping. Treat them separately so the model reads the word box,
     // numbers 1..N, and returns only those original words.
-    const imageOnlyBlanks = !!q.images?.length && task.kind === 'fill' && blanks.length >= 3 &&
+    const imageOnlyBlanks = Number(ext.legacyType) !== 12 && !!q.images?.length && task.kind === 'fill' && blanks.length >= 3 &&
       !blankText.replace(/\[\[BLANK:[^\]]+\]\]/g, '').replace(/\s+/g, '');
     if (imageOnlyBlanks && aiImages.images.length === 1) {
       // Numbered picture labels are small; send overlapping left/middle/right enlargements
@@ -741,7 +775,7 @@ ${aiImages.images.length ? `图片: 已附上 ${aiImages.images.length} 张题�
       items: (Array.isArray(ext.items) ? ext.items : []).map(item => ({ id: String(object(item).id), text: String(object(item).text ?? '') })),
       options: (Array.isArray(ext.options) ? ext.options : []).map(option => ({ id: String(object(option).id), text: String(object(option).text ?? '') })),
     } : null;
-    const matching = Number(ext.legacyType) === 10 ? {
+    const matching = [10, 12].includes(Number(ext.legacyType)) ? {
       targets: (Array.isArray(ext.targets) ? ext.targets : []).map(target => ({ id: String(object(target).id), text: String(object(target).text ?? '') })),
       items: (Array.isArray(ext.items) ? ext.items : []).map(item => ({ id: String(object(item).id), text: String(object(item).text ?? '') })),
     } : null;
@@ -768,6 +802,7 @@ ${catalog ? `分类目标: ${JSON.stringify(catalog.targets)}
 待分类项: ${JSON.stringify(catalog.items)}` : ''}
 ${matching ? `匹配目标: ${JSON.stringify(matching.targets)}
 匹配选项: ${JSON.stringify(matching.items)}` : ''}
+${Number(ext.legacyType) === 12 ? '下拉选择题（type 12）：图片按“匹配目标”数组的顺序附上，第 n 张图对应第 n 个目标的 id。每张图片恰好匹配一个选项，每个选项最多用一次；idx 必须是目标 id，answer 必须是选项 id。' : ''}
 ${judge ? `判断题句子: ${JSON.stringify(judge.items)}
 判断选项: ${JSON.stringify(judge.options)}` : ''}
 听力/视频转写: ${transcript || '（无）'}
@@ -821,7 +856,7 @@ ${task.kind === 'fill' ? '若页面出现词库或选项框，填空答案必须
           await answerWithAi(retryPrompt, settings, signal);
         return { ...task, value: this.validateAiValue(task, retry) };
       }
-      if (Number(ext.legacyType) === 10 && error instanceof Halt && error.code === 'AI_ANSWER') {
+      if ([10, 12].includes(Number(ext.legacyType)) && error instanceof Halt && error.code === 'AI_ANSWER') {
         const allowed = {
           targets: (Array.isArray(ext.targets) ? ext.targets : []).map(target => {
             const entry = object(target);
@@ -877,7 +912,8 @@ ${task.kind === 'fill' ? '若页面出现词库或选项框，填空答案必须
     }
     // Prefer pictures that actually rendered. Resource ids remain the fallback when the
     // wrapper has not mounted its img yet (or the DOM is unavailable in tests).
-    return (urls.length ? urls : (question.images || [])).slice(0, 6);
+    const limit = Number(object(question.extension).legacyType) === 12 ? 16 : 6;
+    return (urls.length ? urls : (question.images || [])).slice(0, limit);
   }
 
   private async resolveImageUrl(c: LegacyComponent, source: string, settings: Settings,
@@ -902,6 +938,7 @@ ${task.kind === 'fill' ? '若页面出现词库或选项框，填空答案必须
   private async aiImages(question: Question, root: HTMLElement, c: LegacyComponent, settings: Settings,
     signal: AbortSignal): Promise<{ images: ImagePart[]; expected: number }> {
     const sources = this.imageSources(question, root);
+    const maxImages = Number(object(question.extension).legacyType) === 12 ? 16 : 4;
     const images: ImagePart[] = [], seen = new Set<string>();
     for (const source of sources) {
       check(signal);
@@ -917,7 +954,7 @@ ${task.kind === 'fill' ? '若页面出现词库或选项框，填空答案必须
       } catch (error) {
         if (signal.aborted) throw error;
       }
-      if (images.length >= 4) break;
+      if (images.length >= maxImages) break;
     }
     return { images, expected: sources.length };
   }
@@ -1054,7 +1091,7 @@ ${task.kind === 'fill' ? '若页面出现词库或选项框，填空答案必须
       }
       return q.type === 'choice_multiple' ? selected : selected[0];
     }
-    if (task.kind === 'fill' && Number(object(q.extension).legacyType) === 10) {
+    if (task.kind === 'fill' && [10, 12].includes(Number(object(q.extension).legacyType))) {
       const ext = object(q.extension);
       const items = (Array.isArray(ext.items) ? ext.items : []).map(object);
       const itemIds = new Set(items.map(item => String(item.id)));

@@ -60,7 +60,7 @@ export class Controller {
     this.store.clear(unit.key); this.report('RESET', '本练习的本地提交记录已重置');
   }
 
-  async start(selected: Unit, settings: Settings): Promise<void> {
+  async start(selected: Unit, settings: Settings, options: { units?: Unit[]; reanswer?: boolean } = {}): Promise<void> {
     if (this.active) return;
     this.active = true; this.abort = new AbortController(); this.stopStatus = 'paused';
     const signal = this.abort.signal;
@@ -69,15 +69,25 @@ export class Controller {
     try {
       await this.withLock(selected.key.split(':').slice(0, -2).join(':'), async () => {
         check(signal); this.adapter.assertContext(selected);
-        let units = settings.allLoaded ? this.adapter.discover().filter(u => u.catalogId === selected.catalogId) : [selected];
-        if (!units.some(u => u.key === selected.key)) throw new Halt('STALE_PAGE', '所选练习已离开页面');
+        let units = options.units ?? (settings.allLoaded ? this.adapter.discover().filter(u => u.catalogId === selected.catalogId) : [selected]);
+        if (!units.length || !units.some(u => u.key === selected.key)) throw new Halt('STALE_PAGE', '所选练习已离开页面');
+        if (options.reanswer) {
+          if (typeof this.adapter.reopen !== 'function') {
+            throw new Halt('REANSWER_UNSUPPORTED', '当前页面不支持自动重新作答，请在网页手动点击 Retry');
+          }
+          // Retry on the site first, then discard our checkpoints. This is only invoked by
+          // the explicit re-answer button; routine runs must never mutate saved attempts.
+          for (const unit of units) { check(signal); this.adapter.reopen(unit); }
+          for (const unit of units) this.store.clear(unit.key);
+          this.store.resetResume();
+        }
         this.update({ unitsTotal: units.length });
         const seen = new Set(units.map(entry => entry.key));
         let index = 0;
         while (index < units.length) {
           const unit = units[index++];
           check(signal); this.adapter.assertContext(unit);
-          await this.runUnit(unit, settings, signal);
+          await this.runUnit(unit, settings, signal, options.reanswer === true);
           this.update({ unitsDone: this.progress.unitsDone + 1 });
           // Legacy course pages expose a first-party next button; follow it until the
           // course reports no reachable next page. Modern Vue blocks keep their old behavior.
@@ -124,11 +134,22 @@ export class Controller {
     } finally { this.adapter.onProgress = undefined; this.active = false; this.emit(); }
   }
 
-  private async runUnit(unit: Unit, settings: Settings, signal: AbortSignal): Promise<void> {
+  async reanswerAll(settings: Settings): Promise<void> {
+    if (this.active) return;
+    const units = this.adapter.discover();
+    if (!units.length) {
+      this.report('NO_UNIT', '当前页面没有可重新作答的练习', true);
+      return;
+    }
+    this.report('REANSWER_ALL', `正在重新作答当前页面的 ${units.length} 个练习块`);
+    await this.start(units[0], { ...settings, allLoaded: true, continuous: false }, { units, reanswer: true });
+  }
+
+  private async runUnit(unit: Unit, settings: Settings, signal: AbortSignal, reanswer = false): Promise<void> {
     this.update({ phase: '读取', message: `正在读取${unit.title}`, completed: 0 });
     let data = await this.adapter.load(unit, signal);
     const old = this.store.read(unit.key);
-    if (old) {
+    if (old && !reanswer) {
       if (isSaved(data, old.baseline, old.expected, old.fingerprint)) {
         this.store.save({ ...old, phase: 'verified', updatedAt: Date.now() });
         this.update({ completed: Object.keys(old.expected).length, total: Object.keys(old.expected).length });
@@ -152,7 +173,7 @@ export class Controller {
       }
       this.store.clear(unit.key);
     }
-    if (completedOnServer(data)) {
+    if (!reanswer && completedOnServer(data)) {
       this.update({ completed: leaves(data.questionVOList).length, total: leaves(data.questionVOList).length });
       this.report('ALREADY_SAVED', '服务器已有完整作答记录，保持现有结果');
       this.store.resetResume(); return;

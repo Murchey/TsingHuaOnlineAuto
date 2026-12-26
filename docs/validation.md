@@ -208,4 +208,13 @@
 - 修复：`Question` 新增可选 `videoScript`；`legacyQuestion` 用 `text()` 清洗后保留，组合题子题继承父题；`aiTask` 按 `audioScript → videoScript → 原视频下载/ASR` 顺序取转写，命中 `videoScript` 时完全不调用 `fetchMedia`、`transcribeVideo` 或 ASR，提示词明确告知已使用题目自带脚本且未下载视频。无脚本视频的回退与 200 MB/20 分钟保护不变。
 - 真实提交：在与用户同一登录会话的隔离复制 profile 中（headless Chrome + CDP，不占用前台）注入补丁构建，启用用户原有设置（AI 模型 mimo-v2.6-pro），以 `allLoaded=false / continuous=false / autoRechallenge=false` 运行控制器。进度没有出现“正在下载视频题目资源…”；AI 按 videoScript 填入 10 个空：mobilized、universal、prevalent、preserving、Confucius、intrigued、prominent、piqued、veil、hidden。提交后服务器 `answerCount=1`，页面显示“作答次数: 1次”，checkpoint 为 `verified`，重新读取的 `userAnswer` 与填写值一致。
 - 自动验证：新增 `videoScript` 清洗、组合题继承，以及“有 videoScript 时 `fetchMedia`/`transcribeVideo`/`transcribeAudio` 均不调用”的用例；`npm run check` 通过（typecheck、build、Vitest 共 131 项）。
-- 遗留：type 23 下拉选择（`lib-drop-down-exercise-cs-study`）尚未定位到真实页面，本次未修改。
+- 题型更正：下拉选择题实际为 **type 12**（`lib-drop-down-exercise-cs-study`），此前记为 type 23 有误；0.4.8 已适配。
+
+## 0.4.8 旧版 type 12 下拉图片题与重新回答按钮
+
+- 真实页面：Unit 4 Achievements > Goal 1: Talk About Household Chores and Personal Accomplishments > Vocabulary > A（2/52），URL `/legacy/course-study-student/267/80415/1490488/6a917a118334d27c2dc3453b`，pageId `66e1627a8334d22d91d4ed89`，exercise id `e83e8fc0-e483-7d72-4444-2010de4da893`。题型是 **type 12**（不是此前误记的 type 23）：`lib-drop-down-exercise-cs-study` 内 8 张图、8 个 `nz-select`；`exercise.drag[]` 是 8 个 `{id,imgSrc,answer:''}` 图目标，`dragged[]` 是 8 个 `{id,content}` 短语，`doRecord.answer[targetId].choiceId` 是下拉的 ngModel 字段。
+- 修复：`legacyQuestion` 增加 `legacy_12`，保留 `targets/items` 并设置 `question.images`；`aiTask` 将 `matching` 扩到 12，按 `targets` 顺序附带图片、声明每个选项最多用一次；`imageSources`/`aiImages` 对 type 12 取消 6/4 张限制（实测一次发送全部 8 张）；`validateAiValue` 复用匹配题校验，支持选项 id、短语原文、字母/序号反查，缺失或重复自动重试一次；`fill` 写入 `choiceId` 后于 Angular zone 内调用组件 `do()`，`legacyValue`/`canonical`/`hasCompleteResponse` 支持 `legacy_12`。
+- 真实验证：在隔离 profile 的无头 Chrome 中（不占用前台）注入含本次修复的补丁构建（随后版本号升至 0.4.8）并启用 MiMo `mimo-v2.6-pro`。AI 请求包含 8 张图，返回的 8 个下拉依次显示 buy the groceries、mow the lawn、walk the dog、iron the clothes、pay the bills、sweep the floor、vacuum the room、put away the clothes，与图片/短语逐项核对一致；控制器提交成功并重新读取逐题核对，服务器 `answerCount=1`，checkpoint 为 `verified`。
+- 重新回答按钮：面板新增“重新回答当前页面所有题目”。确认后 `Controller.reanswerAll` 对 `discover()` 到的当前页面全部练习块调用 `LegacyAdapter.reopen`（原站 `c.retry()`，把 `exerciseStatus` 置回 1 并清空 doRecord），只清除这些练习的本地 checkpoint，强制 `allLoaded=true`/`continuous=false`，并在 `runUnit` 中跳过旧的 `completedOnServer` 短路后重新作答提交。实测在同一已提交页面点击按钮：`answerCount` 由 1 变为 2，日志再次 `VERIFIED`，页面显示“作答次数: 2次”。
+- 自动验证：新增 type 12 解析/完整性、8 张图片请求与写入 `choiceId`/`do()`、短语反查和重复映射重试，以及 `reanswerAll`（已提交页面重开、多个本页练习块、无练习、按钮确认与强制设置）用例；`npm run check` 通过，8 个测试文件共 **139 项**。
+- 限制：现代 Vue 页面尚无自动重答入口，点击按钮仍会在运行时提示不支持；本次只修复旧版 type 12 的作答与提交。此前验证记录中的“type 23”均为误记。
